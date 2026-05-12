@@ -1,0 +1,9 @@
+wwwroot\js\dashboardGrid.js
+wwwroot\app.css
+wwwroot\favicon.png
+wwwroot\bootstrap\bootstrap.min.css.map
+wwwroot\js\dashboardCharts.js
+wwwroot\bootstrap\bootstrap.min.css
+wwwroot\samples\dashboard-data.csv
+wwwroot\js\dashboardTheme.js
+wwwroot\js\dashboardExport.js

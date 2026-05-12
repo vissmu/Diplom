@@ -1,0 +1,349 @@
+@page "/dashboards"
+@rendermode InteractiveServer
+
+@inject DashboardService DashboardService
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Мои дашборды</PageTitle>
+
+<div class="page-header">
+    <div>
+        <h1>Мои дашборды</h1>
+        <p>Создавайте, открывайте, переименовывайте и удаляйте персональные рабочие области.</p>
+    </div>
+</div>
+
+<div class="create-panel">
+    <div>
+        <label>Название нового дашборда</label>
+        <input placeholder="Например: Учёба, Финансы, Проекты" @bind="newDashboardName" />
+    </div>
+
+    <button @onclick="CreateDashboard">Создать дашборд</button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(message))
+{
+    <div class="message">@message</div>
+}
+
+@if (dashboards.Count == 0)
+{
+    <div class="empty-state">
+        <h3>Пока дашбордов нет</h3>
+        <p>Создайте первый дашборд, чтобы начать работу с конструктором.</p>
+    </div>
+}
+else
+{
+    <div class="dashboard-list">
+        @foreach (var dashboard in dashboards)
+        {
+            <div class="dashboard-card">
+                @if (editingDashboardId == dashboard.Id)
+                {
+                    <div class="edit-form">
+                        <label>Название</label>
+                        <input @bind="editDashboardName" />
+
+                        <label>Описание</label>
+                        <textarea @bind="editDashboardDescription"></textarea>
+
+                        <div class="actions">
+                            <button class="save" @onclick="SaveDashboardEdit">Сохранить</button>
+                            <button class="secondary" @onclick="CancelDashboardEdit">Отмена</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="card-top">
+                        <div>
+                            <h3>@dashboard.Name</h3>
+                            <p>@(string.IsNullOrWhiteSpace(dashboard.Description) ? "Без описания" : dashboard.Description)</p>
+                        </div>
+                    </div>
+
+                    <div class="meta-grid">
+                        <div>
+                            <span>Виджеты</span>
+                            <strong>@dashboard.Widgets.Count</strong>
+                        </div>
+                        <div>
+                            <span>Тема</span>
+                            <strong>@GetThemeName(dashboard.Theme)</strong>
+                        </div>
+                    </div>
+
+                    <p class="date">Создан: @dashboard.CreatedAt.ToString("dd.MM.yyyy HH:mm")</p>
+                    <p class="date">Изменён: @dashboard.UpdatedAt.ToString("dd.MM.yyyy HH:mm")</p>
+
+                    <div class="actions">
+                        <button class="open" @onclick="() => OpenDashboard(dashboard.Id)">Открыть</button>
+                        <button class="secondary" @onclick="() => StartDashboardEdit(dashboard)">Переименовать</button>
+                        <button class="danger" @onclick="() => DeleteDashboard(dashboard)">Удалить</button>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+<style>
+    .page-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        margin-bottom: 22px;
+    }
+
+    .page-header h1 {
+        margin-bottom: 6px;
+    }
+
+    .page-header p {
+        color: #6b7280;
+        margin: 0;
+    }
+
+    .create-panel {
+        display: flex;
+        gap: 12px;
+        align-items: end;
+        padding: 18px;
+        margin-bottom: 18px;
+        background: white;
+        border-radius: 18px;
+        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
+    }
+
+    .create-panel div {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        flex: 1;
+    }
+
+    label {
+        color: #374151;
+        font-weight: 700;
+        font-size: 14px;
+    }
+
+    input,
+    textarea {
+        padding: 11px 12px;
+        border: 1px solid #d1d5db;
+        border-radius: 10px;
+        font-size: 15px;
+    }
+
+    textarea {
+        min-height: 90px;
+        resize: vertical;
+    }
+
+    button {
+        padding: 10px 14px;
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        font-weight: 700;
+    }
+
+    .create-panel button,
+    .open,
+    .save {
+        background: #2563eb;
+        color: white;
+    }
+
+    .secondary {
+        background: #eef2ff;
+        color: #3730a3;
+    }
+
+    .danger {
+        background: #fee2e2;
+        color: #b91c1c;
+    }
+
+    .message {
+        padding: 12px 14px;
+        background: #ecfdf5;
+        border: 1px solid #bbf7d0;
+        color: #166534;
+        border-radius: 12px;
+        margin-bottom: 18px;
+    }
+
+    .empty-state {
+        padding: 32px;
+        background: white;
+        border-radius: 18px;
+        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
+    }
+
+    .dashboard-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+        gap: 16px;
+    }
+
+    .dashboard-card {
+        padding: 20px;
+        border-radius: 18px;
+        background: white;
+        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
+    }
+
+    .dashboard-card h3 {
+        margin: 0 0 6px;
+    }
+
+    .dashboard-card p {
+        color: #6b7280;
+    }
+
+    .meta-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin: 16px 0;
+    }
+
+    .meta-grid div {
+        padding: 12px;
+        background: #f9fafb;
+        border-radius: 12px;
+    }
+
+    .meta-grid span {
+        display: block;
+        color: #6b7280;
+        font-size: 13px;
+    }
+
+    .meta-grid strong {
+        font-size: 18px;
+    }
+
+    .date {
+        margin: 4px 0;
+        font-size: 13px;
+    }
+
+    .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 16px;
+    }
+
+    .edit-form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    @@media (max-width: 700px) {
+        .create-panel {
+            flex-direction: column;
+            align-items: stretch;
+        }
+    }
+</style>
+
+@code {
+    private List<Dashboard> dashboards = new();
+    private string newDashboardName = string.Empty;
+    private string message = string.Empty;
+
+    private int? editingDashboardId;
+    private string editDashboardName = string.Empty;
+    private string editDashboardDescription = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDashboards();
+    }
+
+    private async Task LoadDashboards()
+    {
+        dashboards = await DashboardService.GetDashboardsAsync();
+    }
+
+    private async Task CreateDashboard()
+    {
+        if (string.IsNullOrWhiteSpace(newDashboardName))
+        {
+            message = "Введите название дашборда.";
+            return;
+        }
+
+        var dashboard = await DashboardService.CreateDashboardAsync(newDashboardName);
+        NavigationManager.NavigateTo($"/dashboard/{dashboard.Id}");
+    }
+
+    private void OpenDashboard(int id)
+    {
+        NavigationManager.NavigateTo($"/dashboard/{id}");
+    }
+
+    private void StartDashboardEdit(Dashboard dashboard)
+    {
+        editingDashboardId = dashboard.Id;
+        editDashboardName = dashboard.Name;
+        editDashboardDescription = dashboard.Description ?? string.Empty;
+        message = string.Empty;
+    }
+
+    private void CancelDashboardEdit()
+    {
+        editingDashboardId = null;
+        editDashboardName = string.Empty;
+        editDashboardDescription = string.Empty;
+    }
+
+    private async Task SaveDashboardEdit()
+    {
+        if (editingDashboardId is null)
+            return;
+
+        await DashboardService.UpdateDashboardAsync(
+            editingDashboardId.Value,
+            editDashboardName,
+            editDashboardDescription
+        );
+
+        CancelDashboardEdit();
+        await LoadDashboards();
+        message = "Дашборд сохранён.";
+    }
+
+    private async Task DeleteDashboard(Dashboard dashboard)
+    {
+        var confirmed = await JSRuntime.InvokeAsync<bool>(
+            "confirm",
+            $"Удалить дашборд «{dashboard.Name}» вместе со всеми виджетами?"
+        );
+
+        if (!confirmed)
+            return;
+
+        await DashboardService.DeleteDashboardAsync(dashboard.Id);
+        await LoadDashboards();
+        message = "Дашборд удалён.";
+    }
+
+    private string GetThemeName(string theme)
+    {
+        return theme switch
+        {
+            "soft" => "Мягкая",
+            "dark" => "Тёмная",
+            _ => "Светлая"
+        };
+    }
+}

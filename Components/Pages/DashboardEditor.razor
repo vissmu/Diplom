@@ -1,0 +1,1545 @@
+﻿@page "/dashboard/{DashboardId:int}"
+@rendermode InteractiveServer
+
+@using System.Globalization
+@using System.IO
+@using System.Text
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
+
+@implements IAsyncDisposable
+
+@inject DashboardService DashboardService
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JSRuntime
+
+@if (dashboard is null)
+{
+    <p>Загрузка дашборда...</p>
+}
+else
+{
+    <div class="dashboard-shell theme-@dashboard.Theme @(arePanelsCollapsed ? "panels-collapsed" : string.Empty)" style="@GetDashboardStyle()">
+        <div class="editor-header">
+            <div>
+                <button class="back-button" @onclick="GoBack">← Назад</button>
+                <h1>@dashboard.Name</h1>
+                <p class="subtitle">@(string.IsNullOrWhiteSpace(dashboard.Description) ? "Конструктор персонального дашборда" : dashboard.Description)</p>
+            </div>
+
+            <div class="add-panel">
+                <button class="utility-button view-toggle-button" @onclick="ToggleInterfacePanels">
+                    @(arePanelsCollapsed ? "Показать панели" : "Свернуть панели")
+                </button>
+                <button class="add-button" @onclick="AddCardWidget">+ Карточка</button>
+                <button class="add-button table-button" @onclick="AddTableWidget">+ Таблица</button>
+                <button class="add-button chart-button" @onclick="AddChartWidget">+ График</button>
+                <button class="add-button diagram-button" @onclick="AddDiagramWidget">+ Диаграмма</button>
+                <button class="utility-button" @onclick="ResetDashboardLayout">Сбросить сетку</button>
+                <button class="utility-button" @onclick="ExportDashboardJson">Экспорт JSON</button>
+                <button class="danger-outline-button" @onclick="ClearDashboard">Очистить</button>
+            </div>
+        </div>
+
+        @if (!arePanelsCollapsed)
+        {
+        <section class="settings-panel">
+            <div class="settings-group wide">
+                <label>Название дашборда</label>
+                <input @bind="dashboardName" />
+            </div>
+
+            <div class="settings-group wide">
+                <label>Описание</label>
+                <input @bind="dashboardDescription" />
+            </div>
+
+            <div class="settings-group">
+                <label>Тема</label>
+                <select @bind="dashboardTheme">
+                    <option value="light">Светлая</option>
+                    <option value="soft">Мягкая</option>
+                    <option value="dark">Тёмная</option>
+                </select>
+            </div>
+
+            <div class="settings-group">
+                <label>Акцентный цвет</label>
+                <input type="color" @bind="dashboardAccentColor" />
+            </div>
+
+            <div class="settings-actions">
+                <button class="save-button" @onclick="SaveDashboardSettings">Сохранить настройки</button>
+            </div>
+        </section>
+
+        <section class="import-panel">
+            <div>
+                <h3>Импорт данных из CSV</h3>
+                <p>
+                    Первая строка файла используется как заголовки. Для графика берутся первые два столбца:
+                    подпись и числовое значение.
+                </p>
+            </div>
+
+            <div class="import-controls">
+                <select @bind="importMode">
+                    <option value="table">Импортировать как таблицу</option>
+                    <option value="chart">Импортировать как график</option>
+                    <option value="diagram">Импортировать как диаграмму</option>
+                </select>
+
+                <InputFile OnChange="ImportCsvFile" accept=".csv,.txt" />
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(importMessage))
+            {
+                <p class="import-message">@importMessage</p>
+            }
+        </section>
+
+        <section class="stats-panel">
+            <div>
+                <strong>@dashboard.Widgets.Count</strong>
+                <span>виджетов</span>
+            </div>
+            <div>
+                <strong>@dashboard.Widgets.Count(w => w.Type == "Card")</strong>
+                <span>карточек</span>
+            </div>
+            <div>
+                <strong>@dashboard.Widgets.Count(w => w.Type == "Table")</strong>
+                <span>таблиц</span>
+            </div>
+            <div>
+                <strong>@dashboard.Widgets.Count(w => w.Type == "Chart" || w.Type == "Diagram")</strong>
+                <span>визуализаций</span>
+            </div>
+            <div>
+                <strong>@dashboard.DataSources.Count</strong>
+                <span>источников</span>
+            </div>
+        </section>
+
+        @if (dashboard.DataSources.Count > 0)
+        {
+            <details class="sources-panel">
+                <summary>Источники данных: @dashboard.DataSources.Count</summary>
+
+                <div class="sources-list">
+                    @foreach (var source in dashboard.DataSources.Take(8))
+                    {
+                        <div>
+                            <strong>@source.Name</strong>
+                            <span>@source.SourceType</span>
+                            @if (!string.IsNullOrWhiteSpace(source.FileName))
+                            {
+                                <span>@source.FileName</span>
+                            }
+                            <span>@source.CreatedAt.ToString("dd.MM.yyyy HH:mm")</span>
+                        </div>
+                    }
+                </div>
+            </details>
+        }
+
+        }
+
+        @if (dashboard.Widgets.Count == 0)
+        {
+            <div class="empty-state">
+                <h3>На дашборде пока нет виджетов</h3>
+                <p>Добавьте карточку, таблицу, график, диаграмму или импортируйте CSV-файл.</p>
+            </div>
+        }
+        else
+        {
+            <div class="grid-stack dashboard-grid">
+                @foreach (var widget in dashboard.Widgets)
+                {
+                    <div class="grid-stack-item"
+                         @key="widget.Id"
+                         data-widget-id="@widget.Id"
+                         gs-x="@widget.X"
+                         gs-y="@widget.Y"
+                         gs-w="@widget.Width"
+                         gs-h="@widget.Height"
+                         gs-min-w="2"
+                         gs-min-h="2">
+
+                        <div class="grid-stack-item-content widget-card">
+                            @if (editingWidgetId == widget.Id)
+                            {
+                                <div class="edit-form">
+                                    <label>Название виджета</label>
+                                    <input @bind="editTitle" />
+
+                                    @if (editWidgetType == "Card")
+                                    {
+                                        <label>Текст карточки</label>
+                                        <textarea @bind="editText"></textarea>
+                                    }
+                                    else if (editWidgetType == "Table")
+                                    {
+                                        <label>Данные таблицы</label>
+                                        <textarea @bind="editTableText"></textarea>
+
+                                        <p class="edit-help">
+                                            Формат: первая строка — заголовки, остальные строки — данные.
+                                            Значения разделяются точкой с запятой.
+                                        </p>
+                                    }
+                                    else if (editWidgetType == "Chart" || editWidgetType == "Diagram")
+                                    {
+                                        <label>Тип визуализации</label>
+                                        <select @bind="editChartType">
+                                            <option value="bar">Столбчатый график</option>
+                                            <option value="line">Линейный график</option>
+                                            <option value="pie">Круговая диаграмма</option>
+                                            <option value="doughnut">Кольцевая диаграмма</option>
+                                        </select>
+
+                                        <label>Подписи</label>
+                                        <textarea @bind="editChartLabels"></textarea>
+
+                                        <label>Значения</label>
+                                        <textarea @bind="editChartValues"></textarea>
+
+                                        <p class="edit-help">
+                                            Значения разделяются точкой с запятой. Например: 25;40;32.
+                                        </p>
+                                    }
+
+                                    <div class="edit-actions">
+                                        <button class="save-button" @onclick="SaveWidget">Сохранить</button>
+                                        <button class="cancel-button" @onclick="CancelEdit">Отмена</button>
+                                    </div>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="widget-header widget-drag-handle">
+                                    <h3>@widget.Title</h3>
+
+                                    <button class="delete-button"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => DeleteWidget(widget)">
+                                        ×
+                                    </button>
+                                </div>
+
+                                @if (widget.Type == "Card")
+                                {
+                                    <p class="widget-text">@GetCardText(widget)</p>
+                                }
+                                else if (widget.Type == "Table")
+                                {
+                                    var table = GetTableData(widget);
+
+                                    <div class="table-wrapper">
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    @foreach (var header in table.Headers)
+                                                    {
+                                                        <th>@header</th>
+                                                    }
+                                                </tr>
+                                            </thead>
+
+                                            <tbody>
+                                                @foreach (var row in table.Rows)
+                                                {
+                                                    <tr>
+                                                        @foreach (var cell in row)
+                                                        {
+                                                            <td>@cell</td>
+                                                        }
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                                else if (widget.Type == "Chart" || widget.Type == "Diagram")
+                                {
+                                    <div class="chart-container">
+                                        <canvas id="chart-@widget.Id"></canvas>
+                                    </div>
+                                }
+
+                                <div class="widget-footer">
+                                    <span>Тип: @GetWidgetTypeName(widget.Type)</span>
+                                    <span>Размер: @widget.Width × @widget.Height</span>
+                                </div>
+
+                                <div class="widget-actions">
+                                    <button class="edit-button"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => StartEdit(widget)">
+                                        Редактировать
+                                    </button>
+
+                                    <button class="duplicate-button"
+                                            @onclick:stopPropagation="true"
+                                            @onclick="() => DuplicateWidget(widget)">
+                                        Дублировать
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(toastMessage))
+        {
+            <div class="toast-message">
+                <span>@toastMessage</span>
+                <button class="toast-close" @onclick="DismissToast">×</button>
+            </div>
+        }
+    </div>
+}
+
+<style>
+    .dashboard-shell {
+        --accent-color: #2563eb;
+        --shell-bg: #f8fafc;
+        --card-bg: #ffffff;
+        --text-color: #111827;
+        --muted-color: #6b7280;
+        --field-bg: #ffffff;
+        --field-color: #111827;
+        --field-border: #d1d5db;
+        --table-bg: #ffffff;
+        --table-head-bg: #f9fafb;
+        --table-border: #e5e7eb;
+        color: var(--text-color);
+        background: radial-gradient(circle at top right, color-mix(in srgb, var(--accent-color) 13%, transparent), transparent 34%), var(--shell-bg);
+        border-radius: 24px;
+        padding: 22px;
+        width: 100%;
+        min-height: calc(100vh - 68px);
+        border-top: 6px solid var(--accent-color);
+    }
+
+    .theme-soft {
+        --shell-bg: linear-gradient(135deg, #f8fafc, #eef2ff);
+        --card-bg: rgba(255, 255, 255, 0.9);
+        --field-bg: rgba(255, 255, 255, 0.96);
+    }
+
+    .theme-dark {
+        --shell-bg: #0f172a;
+        --card-bg: #1e293b;
+        --text-color: #f8fafc;
+        --muted-color: #cbd5e1;
+        --field-bg: #0b1220;
+        --field-color: #f8fafc;
+        --field-border: #334155;
+        --table-bg: #111827;
+        --table-head-bg: #0f172a;
+        --table-border: #334155;
+    }
+
+    .editor-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        margin-bottom: 22px;
+        gap: 20px;
+    }
+
+    .editor-header h1 {
+        margin-bottom: 4px;
+        font-size: clamp(2rem, 3vw, 3.4rem);
+    }
+
+    .subtitle {
+        color: var(--muted-color);
+        margin: 0;
+    }
+
+    .back-button {
+        margin-bottom: 10px;
+        background: transparent;
+        border: none;
+        color: var(--accent-color);
+        cursor: pointer;
+        font-size: 15px;
+        padding: 0;
+        font-weight: 800;
+    }
+
+    .add-panel,
+    .import-controls,
+    .edit-actions,
+    .settings-actions,
+    .widget-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    .add-button,
+    .save-button,
+    .edit-button,
+    .utility-button,
+    .duplicate-button,
+    .danger-outline-button {
+        padding: 11px 15px;
+        border: none;
+        border-radius: 10px;
+        background: var(--accent-color);
+        color: white;
+        cursor: pointer;
+        font-weight: 800;
+        box-shadow: 0 10px 22px color-mix(in srgb, var(--accent-color) 28%, transparent);
+    }
+
+    .table-button {
+        background: linear-gradient(135deg, var(--accent-color), #7c3aed);
+    }
+
+    .chart-button {
+        background: linear-gradient(135deg, var(--accent-color), #ea580c);
+    }
+
+    .diagram-button {
+        background: linear-gradient(135deg, var(--accent-color), #0f766e);
+    }
+
+    .utility-button {
+        background: color-mix(in srgb, var(--accent-color) 72%, #111827);
+    }
+
+    .duplicate-button {
+        background: transparent;
+        color: var(--accent-color);
+        border: 1px solid var(--accent-color);
+        box-shadow: none;
+    }
+
+    .danger-outline-button {
+        background: transparent;
+        color: #ef4444;
+        border: 1px solid #ef4444;
+        box-shadow: none;
+    }
+
+    .settings-panel,
+    .import-panel,
+    .sources-panel,
+    .empty-state,
+    .status-message,
+    .stats-panel {
+        background: var(--card-bg);
+        border-radius: 18px;
+        padding: 18px;
+        margin-bottom: 16px;
+        box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+        border: 1px solid color-mix(in srgb, var(--accent-color) 18%, transparent);
+    }
+
+    .settings-panel {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(150px, 1fr));
+        gap: 12px;
+        align-items: end;
+    }
+
+    .stats-panel {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(120px, 1fr));
+        gap: 12px;
+    }
+
+    .stats-panel div {
+        padding: 14px;
+        border-radius: 14px;
+        background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+        border-left: 4px solid var(--accent-color);
+    }
+
+    .stats-panel strong {
+        display: block;
+        font-size: 1.8rem;
+        color: var(--accent-color);
+        line-height: 1;
+    }
+
+    .stats-panel span {
+        color: var(--muted-color);
+        font-weight: 700;
+    }
+
+    .settings-group {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .settings-group.wide {
+        grid-column: span 2;
+    }
+
+    label {
+        font-size: 14px;
+        color: var(--muted-color);
+        font-weight: 800;
+    }
+
+    input,
+    textarea,
+    select {
+        padding: 10px;
+        border: 1px solid var(--field-border);
+        border-radius: 10px;
+        font-size: 15px;
+        background: var(--field-bg);
+        color: var(--field-color);
+        outline: none;
+    }
+
+    input:focus,
+    textarea:focus,
+    select:focus {
+        border-color: var(--accent-color);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-color) 18%, transparent);
+    }
+
+    input[type="color"] {
+        min-height: 42px;
+        padding: 4px;
+        border-color: var(--accent-color);
+    }
+
+    .import-panel {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        align-items: center;
+    }
+
+    .import-panel h3 {
+        margin: 0 0 6px;
+    }
+
+    .import-panel p,
+    .edit-help,
+    .import-message {
+        color: var(--muted-color);
+        margin: 0;
+        line-height: 1.5;
+    }
+
+    .import-message,
+    .status-message {
+        color: var(--accent-color);
+        font-weight: 800;
+    }
+
+    .sources-panel summary {
+        cursor: pointer;
+        font-weight: 800;
+        color: var(--accent-color);
+    }
+
+    .sources-list {
+        display: grid;
+        gap: 8px;
+        margin-top: 12px;
+    }
+
+    .sources-list div {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px;
+        background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+        border-radius: 10px;
+    }
+
+    .dashboard-grid {
+        min-height: 76vh;
+        background: color-mix(in srgb, var(--accent-color) 8%, rgba(148, 163, 184, 0.16));
+        border: 2px dashed color-mix(in srgb, var(--accent-color) 55%, #cbd5e1);
+        border-radius: 18px;
+    }
+
+    .widget-card {
+        padding: 20px;
+        border-radius: 16px;
+        background: var(--card-bg);
+        color: var(--text-color);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+        overflow: auto;
+        box-sizing: border-box;
+        border-left: 5px solid var(--accent-color);
+    }
+
+    .widget-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        cursor: move;
+        margin-bottom: 14px;
+    }
+
+    .widget-header h3 {
+        margin: 0;
+        font-size: 22px;
+    }
+
+    .widget-text {
+        margin-top: 16px;
+        margin-bottom: 20px;
+        color: var(--text-color);
+        white-space: pre-wrap;
+    }
+
+    .widget-footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 13px;
+        color: var(--muted-color);
+        margin-top: 16px;
+        margin-bottom: 16px;
+    }
+
+    .delete-button {
+        border: none;
+        background: #ef4444;
+        color: white;
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        cursor: pointer;
+        font-size: 18px;
+        line-height: 1;
+    }
+
+    .cancel-button {
+        padding: 9px 14px;
+        border: none;
+        border-radius: 8px;
+        background: #6b7280;
+        color: white;
+        cursor: pointer;
+    }
+
+    .edit-form {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .edit-form textarea {
+        min-height: 110px;
+        resize: vertical;
+    }
+
+    .table-wrapper {
+        overflow-x: auto;
+    }
+
+    .table-wrapper table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+        background: var(--table-bg);
+        color: var(--field-color);
+    }
+
+    .table-wrapper th,
+    .table-wrapper td {
+        border: 1px solid var(--table-border);
+        padding: 10px;
+        text-align: left;
+    }
+
+    .table-wrapper th {
+        background: color-mix(in srgb, var(--accent-color) 10%, var(--table-head-bg));
+        font-weight: 800;
+    }
+
+    .chart-container {
+        height: calc(100% - 90px);
+        min-height: 180px;
+        position: relative;
+    }
+
+    @@media (max-width: 1050px) {
+        .settings-panel,
+        .stats-panel {
+            grid-template-columns: 1fr 1fr;
+        }
+
+        .settings-group.wide {
+            grid-column: span 2;
+        }
+
+        .import-panel {
+            flex-direction: column;
+            align-items: stretch;
+        }
+    }
+
+    @@media (max-width: 700px) {
+        .editor-header,
+        .settings-panel {
+            display: block;
+        }
+
+        .stats-panel {
+            grid-template-columns: 1fr;
+        }
+
+        .settings-group,
+        .settings-actions {
+            margin-bottom: 10px;
+        }
+    }
+
+    .panels-collapsed {
+        padding-top: 14px;
+    }
+
+    .panels-collapsed .dashboard-grid {
+        min-height: calc(100vh - 180px);
+    }
+
+    .view-toggle-button {
+        background: color-mix(in srgb, var(--accent-color) 60%, #020617) !important;
+    }
+
+    .toast-message {
+        position: fixed;
+        right: 24px;
+        bottom: 24px;
+        z-index: 2000;
+        max-width: min(520px, calc(100vw - 48px));
+        min-width: 280px;
+        padding: 16px 18px;
+        border-radius: 16px;
+        background: color-mix(in srgb, var(--accent-color) 28%, #0f172a);
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+        box-shadow: 0 18px 48px rgba(2, 6, 23, 0.32);
+        border: 1px solid color-mix(in srgb, var(--accent-color) 62%, #ffffff);
+        font-weight: 800;
+        animation: toast-in 0.18s ease-out;
+    }
+
+    .toast-close {
+        border: none;
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.16);
+        color: #ffffff;
+        cursor: pointer;
+        font-size: 20px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .toast-close:hover {
+        background: rgba(255, 255, 255, 0.28);
+    }
+
+    @@keyframes toast-in {
+        from {
+            opacity: 0;
+            transform: translateY(14px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @@media (max-width: 720px) {
+        .toast-message {
+            left: 12px;
+            right: 12px;
+            bottom: 12px;
+            max-width: none;
+        }
+    }
+
+</style>
+
+@code {
+    [Parameter]
+    public int DashboardId { get; set; }
+
+    private Dashboard? dashboard;
+
+    private string dashboardName = string.Empty;
+    private string dashboardDescription = string.Empty;
+    private string dashboardTheme = "light";
+    private string dashboardAccentColor = "#2563eb";
+
+    private int? editingWidgetId;
+    private string editWidgetType = string.Empty;
+
+    private string editTitle = string.Empty;
+    private string editText = string.Empty;
+
+    private string editTableText = string.Empty;
+
+    private string editChartType = "bar";
+    private string editChartLabels = string.Empty;
+    private string editChartValues = string.Empty;
+
+    private string importMode = "table";
+    private string importMessage = string.Empty;
+    private string toastMessage = string.Empty;
+    private int toastVersion;
+    private bool arePanelsCollapsed;
+
+    private DotNetObjectReference<DashboardEditor>? dotNetReference;
+    private bool shouldInitializeGrid;
+    private bool shouldRenderCharts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDashboard();
+
+        shouldInitializeGrid = true;
+        shouldRenderCharts = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (dashboard is not null && dashboard.Widgets.Count > 0 && shouldInitializeGrid)
+        {
+            dotNetReference ??= DotNetObjectReference.Create(this);
+
+            await JSRuntime.InvokeVoidAsync("dashboardGrid.init", dotNetReference);
+
+            shouldInitializeGrid = false;
+        }
+
+        if (dashboard is not null)
+        {
+            await JSRuntime.InvokeVoidAsync("dashboardTheme.apply", dashboard.Theme, dashboard.AccentColor);
+        }
+
+        if (dashboard is not null && shouldRenderCharts)
+        {
+            await JSRuntime.InvokeVoidAsync("dashboardCharts.renderCharts", GetChartRenderItems());
+
+            shouldRenderCharts = false;
+        }
+    }
+
+    private void ToggleInterfacePanels()
+    {
+        arePanelsCollapsed = !arePanelsCollapsed;
+        shouldInitializeGrid = true;
+        shouldRenderCharts = true;
+    }
+
+    private void ShowToast(string message)
+    {
+        toastVersion++;
+        var currentVersion = toastVersion;
+        toastMessage = message;
+        _ = HideToastLaterAsync(currentVersion);
+    }
+
+    private async Task HideToastLaterAsync(int version)
+    {
+        await Task.Delay(5000);
+
+        if (version != toastVersion)
+            return;
+
+        await InvokeAsync(() =>
+        {
+            toastMessage = string.Empty;
+            StateHasChanged();
+        });
+    }
+
+    private void DismissToast()
+    {
+        toastVersion++;
+        toastMessage = string.Empty;
+    }
+
+    private async Task LoadDashboard()
+    {
+        await DashboardService.SynchronizeDataSourcesAsync(DashboardId);
+        dashboard = await DashboardService.GetDashboardByIdAsync(DashboardId);
+
+        if (dashboard is null)
+            return;
+
+        dashboardName = dashboard.Name;
+        dashboardDescription = dashboard.Description ?? string.Empty;
+        dashboardTheme = dashboard.Theme;
+        dashboardAccentColor = dashboard.AccentColor;
+    }
+
+    private async Task SaveDashboardSettings()
+    {
+        if (dashboard is null)
+            return;
+
+        await DashboardService.UpdateDashboardAsync(DashboardId, dashboardName, dashboardDescription);
+        await DashboardService.UpdateDashboardSettingsAsync(DashboardId, dashboardTheme, dashboardAccentColor);
+
+        await LoadDashboard();
+        await JSRuntime.InvokeVoidAsync("dashboardTheme.apply", dashboardTheme, dashboardAccentColor);
+        shouldInitializeGrid = true;
+        shouldRenderCharts = true;
+        ShowToast("Настройки дашборда сохранены.");
+    }
+
+    private async Task AddCardWidget()
+    {
+        await DashboardService.AddCardWidgetAsync(DashboardId);
+        await ReloadAfterWidgetChange("Карточка добавлена.");
+    }
+
+    private async Task AddTableWidget()
+    {
+        await DashboardService.AddTableWidgetAsync(DashboardId);
+        await ReloadAfterWidgetChange("Таблица добавлена.");
+    }
+
+    private async Task AddChartWidget()
+    {
+        await DashboardService.AddChartWidgetAsync(DashboardId);
+        await ReloadAfterWidgetChange("График добавлен.");
+    }
+
+    private async Task AddDiagramWidget()
+    {
+        await DashboardService.AddDiagramWidgetAsync(DashboardId);
+        await ReloadAfterWidgetChange("Диаграмма добавлена.");
+    }
+
+    private async Task ResetDashboardLayout()
+    {
+        await DashboardService.ResetWidgetLayoutAsync(DashboardId);
+        await ReloadAfterWidgetChange("Расположение виджетов сброшено.");
+    }
+
+    private async Task ClearDashboard()
+    {
+        var confirmed = await JSRuntime.InvokeAsync<bool>(
+            "confirm",
+            "Удалить все виджеты на этом дашборде?"
+        );
+
+        if (!confirmed)
+            return;
+
+        await DashboardService.ClearDashboardWidgetsAsync(DashboardId);
+        await ReloadAfterWidgetChange("Дашборд очищен.");
+    }
+
+    private async Task ExportDashboardJson()
+    {
+        if (dashboard is null)
+            return;
+
+        var exportData = new
+        {
+            dashboard.Id,
+            dashboard.Name,
+            dashboard.Description,
+            dashboard.Theme,
+            dashboard.AccentColor,
+            dashboard.CreatedAt,
+            dashboard.UpdatedAt,
+            Widgets = dashboard.Widgets.Select(w => new
+            {
+                w.Id,
+                w.Title,
+                w.Type,
+                w.X,
+                w.Y,
+                w.Width,
+                w.Height,
+                w.SettingsJson,
+                w.DataJson
+            }).ToList(),
+            DataSources = dashboard.DataSources.Select(s => new
+            {
+                s.Name,
+                s.SourceType,
+                s.FileName,
+                s.CreatedAt,
+                s.DataJson
+            }).ToList()
+        };
+
+        var json = JsonSerializer.Serialize(exportData, new JsonSerializerOptions
+        {
+            WriteIndented = true
+        });
+
+        var safeName = string.Join("_", dashboard.Name.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+        var fileName = $"dashboard-{safeName}-{DateTime.Now:yyyyMMdd-HHmm}.json";
+
+        await JSRuntime.InvokeVoidAsync("dashboardExport.downloadText", fileName, json, "application/json;charset=utf-8");
+        ShowToast("Дашборд экспортирован в JSON.");
+    }
+
+    private void StartEdit(Widget widget)
+    {
+        editingWidgetId = widget.Id;
+        editWidgetType = widget.Type;
+        editTitle = widget.Title;
+        DismissToast();
+
+        if (widget.Type == "Card")
+        {
+            editText = GetCardText(widget);
+        }
+        else if (widget.Type == "Table")
+        {
+            var table = GetTableData(widget);
+            editTableText = ConvertTableToText(table);
+        }
+        else if (widget.Type == "Chart" || widget.Type == "Diagram")
+        {
+            var chart = GetChartData(widget);
+
+            editChartType = chart.ChartType;
+            editChartLabels = string.Join(";", chart.Labels);
+            editChartValues = string.Join(";", chart.Values);
+        }
+    }
+
+    private void CancelEdit()
+    {
+        editingWidgetId = null;
+        editWidgetType = string.Empty;
+
+        editTitle = string.Empty;
+        editText = string.Empty;
+        editTableText = string.Empty;
+
+        editChartType = "bar";
+        editChartLabels = string.Empty;
+        editChartValues = string.Empty;
+    }
+
+    private async Task SaveWidget()
+    {
+        if (editingWidgetId is null)
+            return;
+
+        if (editWidgetType == "Card")
+        {
+            await DashboardService.UpdateCardWidgetAsync(
+                editingWidgetId.Value,
+                editTitle,
+                editText
+            );
+        }
+        else if (editWidgetType == "Table")
+        {
+            var table = ParseTableText(editTableText);
+
+            await DashboardService.UpdateTableWidgetAsync(
+                editingWidgetId.Value,
+                editTitle,
+                table.Headers,
+                table.Rows
+            );
+        }
+        else if (editWidgetType == "Chart" || editWidgetType == "Diagram")
+        {
+            var labels = ParseTextList(editChartLabels);
+            var values = ParseDecimalList(editChartValues);
+
+            NormalizeChartData(labels, values);
+
+            await DashboardService.UpdateChartWidgetAsync(
+                editingWidgetId.Value,
+                editTitle,
+                editChartType,
+                labels,
+                values
+            );
+        }
+
+        CancelEdit();
+        await ReloadAfterWidgetChange("Виджет сохранён.");
+    }
+
+    private async Task DuplicateWidget(Widget widget)
+    {
+        await DashboardService.DuplicateWidgetAsync(widget.Id);
+        await ReloadAfterWidgetChange($"Виджет «{widget.Title}» продублирован.");
+    }
+
+    private async Task DeleteWidget(Widget widget)
+    {
+        var confirmed = await JSRuntime.InvokeAsync<bool>(
+            "confirm",
+            $"Удалить виджет «{widget.Title}»?"
+        );
+
+        if (!confirmed)
+            return;
+
+        await DashboardService.DeleteWidgetAsync(widget.Id);
+        await ReloadAfterWidgetChange("Виджет удалён.");
+    }
+
+    [JSInvokable]
+    public async Task SaveWidgetLayoutFromJs(List<WidgetLayoutUpdate> layout)
+    {
+        await DashboardService.UpdateWidgetLayoutsAsync(layout);
+
+        if (dashboard is null)
+            return;
+
+        foreach (var item in layout)
+        {
+            var widget = dashboard.Widgets.FirstOrDefault(w => w.Id == item.WidgetId);
+
+            if (widget is null)
+                continue;
+
+            widget.X = item.X;
+            widget.Y = item.Y;
+            widget.Width = item.Width;
+            widget.Height = item.Height;
+        }
+    }
+
+    private async Task ImportCsvFile(InputFileChangeEventArgs e)
+    {
+        importMessage = string.Empty;
+        DismissToast();
+
+        var file = e.File;
+
+        if (file is null)
+        {
+            importMessage = "Файл не выбран.";
+            return;
+        }
+
+        try
+        {
+            var content = await ReadCsvFileContentAsync(file);
+
+            var table = ParseCsvContent(content);
+
+            if (table.Headers.Count == 0)
+            {
+                importMessage = "В файле не найдены данные.";
+                return;
+            }
+
+            if (importMode == "table")
+            {
+                await DashboardService.AddImportedTableWidgetAsync(
+                    DashboardId,
+                    file.Name,
+                    table.Headers,
+                    table.Rows
+                );
+
+                await ReloadAfterWidgetChange("CSV-файл импортирован как таблица.");
+            }
+            else
+            {
+                var labels = new List<string>();
+                var values = new List<decimal>();
+
+                foreach (var row in table.Rows)
+                {
+                    if (row.Count == 0)
+                        continue;
+
+                    labels.Add(row[0]);
+
+                    var rawValue = row.Count > 1 ? row[1] : "0";
+                    var normalized = rawValue.Replace(",", ".");
+
+                    if (decimal.TryParse(normalized, NumberStyles.Any, CultureInfo.InvariantCulture, out var value))
+                    {
+                        values.Add(value);
+                    }
+                    else
+                    {
+                        values.Add(0);
+                    }
+                }
+
+                NormalizeChartData(labels, values);
+
+                await DashboardService.AddImportedChartWidgetAsync(
+                    DashboardId,
+                    file.Name,
+                    importMode == "diagram" ? "pie" : "bar",
+                    labels,
+                    values
+                );
+
+                await ReloadAfterWidgetChange(importMode == "diagram"
+                    ? "CSV-файл импортирован как диаграмма."
+                    : "CSV-файл импортирован как график.");
+            }
+        }
+        catch (Exception ex)
+        {
+            importMessage = $"Ошибка импорта: {ex.Message}";
+        }
+    }
+
+    private async Task ReloadAfterWidgetChange(string message)
+    {
+        await LoadDashboard();
+        shouldInitializeGrid = true;
+        shouldRenderCharts = true;
+        ShowToast(message);
+    }
+
+    private async Task<string> ReadCsvFileContentAsync(IBrowserFile file)
+    {
+        await using var stream = file.OpenReadStream(maxAllowedSize: 2 * 1024 * 1024);
+        using var memoryStream = new MemoryStream();
+        await stream.CopyToAsync(memoryStream);
+
+        var bytes = memoryStream.ToArray();
+
+        if (bytes.Length == 0)
+            return string.Empty;
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        }
+
+        try
+        {
+            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Encoding.GetEncoding(1251).GetString(bytes);
+        }
+    }
+
+    private void GoBack()
+    {
+        NavigationManager.NavigateTo("/dashboards");
+    }
+
+    private string GetDashboardStyle()
+    {
+        var color = string.IsNullOrWhiteSpace(dashboard?.AccentColor)
+            ? "#2563eb"
+            : dashboard.AccentColor;
+
+        return $"--accent-color: {color};";
+    }
+
+    private string GetWidgetTypeName(string type)
+    {
+        return type switch
+        {
+            "Card" => "Карточка",
+            "Table" => "Таблица",
+            "Chart" => "График",
+            "Diagram" => "Диаграмма",
+            _ => type
+        };
+    }
+
+    private string GetCardText(Widget widget)
+    {
+        if (string.IsNullOrWhiteSpace(widget.DataJson))
+            return string.Empty;
+
+        try
+        {
+            var data = JsonSerializer.Deserialize<CardWidgetData>(
+                widget.DataJson,
+                new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+
+            return data?.Text ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private TableWidgetData GetTableData(Widget widget)
+    {
+        if (string.IsNullOrWhiteSpace(widget.DataJson))
+            return new TableWidgetData();
+
+        try
+        {
+            return JsonSerializer.Deserialize<TableWidgetData>(
+                widget.DataJson,
+                new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                }) ?? new TableWidgetData();
+        }
+        catch
+        {
+            return new TableWidgetData();
+        }
+    }
+
+    private ChartWidgetData GetChartData(Widget widget)
+    {
+        if (string.IsNullOrWhiteSpace(widget.DataJson))
+            return new ChartWidgetData();
+
+        try
+        {
+            return JsonSerializer.Deserialize<ChartWidgetData>(
+                widget.DataJson,
+                new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                }) ?? new ChartWidgetData();
+        }
+        catch
+        {
+            return new ChartWidgetData();
+        }
+    }
+
+    private string ConvertTableToText(TableWidgetData table)
+    {
+        var lines = new List<string>();
+
+        if (table.Headers.Count > 0)
+        {
+            lines.Add(string.Join(";", table.Headers));
+        }
+
+        foreach (var row in table.Rows)
+        {
+            lines.Add(string.Join(";", row));
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private TableWidgetData ParseTableText(string text)
+    {
+        var lines = text
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .ToList();
+
+        if (lines.Count == 0)
+        {
+            return new TableWidgetData
+            {
+                Headers = new List<string> { "Показатель", "Значение" },
+                Rows = new List<List<string>>()
+            };
+        }
+
+        var headers = SplitDelimitedLine(lines[0], DetectDelimiter(lines[0]));
+
+        var rows = lines
+            .Skip(1)
+            .Select(line => SplitDelimitedLine(line, DetectDelimiter(line)))
+            .Where(row => row.Count > 0)
+            .ToList();
+
+        return new TableWidgetData
+        {
+            Headers = headers,
+            Rows = rows
+        };
+    }
+
+    private TableWidgetData ParseCsvContent(string content)
+    {
+        var lines = content
+            .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .ToList();
+
+        if (lines.Count == 0)
+            return new TableWidgetData();
+
+        var delimiter = DetectDelimiter(lines[0]);
+        var headers = SplitDelimitedLine(lines[0], delimiter);
+
+        var rows = lines
+            .Skip(1)
+            .Select(line => SplitDelimitedLine(line, delimiter))
+            .Where(row => row.Count > 0)
+            .ToList();
+
+        return new TableWidgetData
+        {
+            Headers = headers,
+            Rows = rows
+        };
+    }
+
+    private char DetectDelimiter(string line)
+    {
+        var semicolonCount = line.Count(c => c == ';');
+        var commaCount = line.Count(c => c == ',');
+
+        return semicolonCount >= commaCount ? ';' : ',';
+    }
+
+    private List<string> SplitDelimitedLine(string line, char delimiter)
+    {
+        return line
+            .Split(delimiter, StringSplitOptions.TrimEntries)
+            .Select(value => value.Trim().Trim('"'))
+            .ToList();
+    }
+
+    private List<string> ParseTextList(string text)
+    {
+        return text
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+    }
+
+    private List<decimal> ParseDecimalList(string text)
+    {
+        var result = new List<decimal>();
+
+        var parts = text.Split(
+            ';',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
+        );
+
+        foreach (var part in parts)
+        {
+            var normalized = part.Replace(",", ".");
+
+            if (decimal.TryParse(
+                normalized,
+                NumberStyles.Any,
+                CultureInfo.InvariantCulture,
+                out var number))
+            {
+                result.Add(number);
+            }
+        }
+
+        return result;
+    }
+
+    private void NormalizeChartData(List<string> labels, List<decimal> values)
+    {
+        if (labels.Count == 0)
+        {
+            labels.Add("Значение 1");
+        }
+
+        while (values.Count < labels.Count)
+        {
+            values.Add(0);
+        }
+
+        while (labels.Count < values.Count)
+        {
+            labels.Add($"Значение {labels.Count + 1}");
+        }
+    }
+
+    private List<ChartRenderItem> GetChartRenderItems()
+    {
+        if (dashboard is null)
+            return new List<ChartRenderItem>();
+
+        return dashboard.Widgets
+            .Where(w => w.Type == "Chart" || w.Type == "Diagram")
+            .Select(w =>
+            {
+                var data = GetChartData(w);
+
+                return new ChartRenderItem
+                {
+                    CanvasId = $"chart-{w.Id}",
+                    ChartType = data.ChartType,
+                    Labels = data.Labels,
+                    Values = data.Values
+                };
+            })
+            .ToList();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("dashboardGrid.destroy");
+            await JSRuntime.InvokeVoidAsync("dashboardCharts.destroyCharts");
+        }
+        catch
+        {
+        }
+
+        dotNetReference?.Dispose();
+    }
+
+    private class CardWidgetData
+    {
+        public string Text { get; set; } = string.Empty;
+    }
+
+    private class TableWidgetData
+    {
+        public List<string> Headers { get; set; } = new();
+
+        public List<List<string>> Rows { get; set; } = new();
+    }
+
+    private class ChartWidgetData
+    {
+        public string ChartType { get; set; } = "bar";
+
+        public List<string> Labels { get; set; } = new();
+
+        public List<decimal> Values { get; set; } = new();
+    }
+
+    private class ChartRenderItem
+    {
+        public string CanvasId { get; set; } = string.Empty;
+
+        public string ChartType { get; set; } = "bar";
+
+        public List<string> Labels { get; set; } = new();
+
+        public List<decimal> Values { get; set; } = new();
+    }
+}
